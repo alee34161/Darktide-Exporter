@@ -8,7 +8,8 @@
         "ogryn":    "Ogryn",
         "adamant":  "Arbitrator",
         "broker":   "Hive Scum",
-        "cryptic":  "Skitarii"
+        "cryptic":  "Skitarii",
+        "dauntless": "Sister Novitiate"
     },
 
     "havoc_mutators": {
@@ -22,7 +23,10 @@
         "mutator_stimmed_minions": "Blighted Stimms",
         "ventilation_purge_01": "Ventilation Purge",
         "ember_01_havoc": "Inferno",
-        "darkness_01":  "Power Supply Interruption"
+        "darkness_01":  "Power Supply Interruption",
+        "mutator_havoc_enraged": "Final Toll",
+        "mutator_havoc_tougher_skin": "Pus-Hardened Skin",
+        "mutator_encroaching_garden": "Encroaching Garden"
     },
 
     "weapons": {
@@ -71,13 +75,29 @@
         "ogryn_hammer_2h_p1*": "Cruncher",
         "shotgun_p3*": "Huntsman's Shotgun",
         "forcestaff_p4*": "Voidstrike Force Staff",
-        "stubrevolver_p1*": "Revolver"
+        "stubrevolver_p1*": "Revolver",
+        "meltagun_p1*": "Meltagun",
+        "combatsword_shield_p1*": "Novitiate Blade and Shield",
+        "crossbow_p1*": "Stakethrower",
+        "chainsword_2h_p2*": "Penitent Eviscerator",
+        "flamer_pistol_p1*": "Hand Flamer",
+        "maul_2h_p1*": "Mace of the Righteous",
+        "combatsword_p4*": "Novitiate Blade"
     },
 
     "defaults": {
         "aura": "cryptic_coherency_regen_aura",
         "blitz": "cryptic_servo_skull_order",
         "combat_ability": "cryptic_discharge_base"
+    },
+
+    "interchangeable_abilities": {
+        "dauntless_ability_whip":         "Neural Whip",
+        "dauntless_ability_buff_drone":   "Auto-Broadcaster",
+        "dauntless_ability_prayer":       "Shield of Aversion",
+        "dauntless_ability_banner":       "Icon of Purity",
+        "dauntless_ability_holy_grenade": "Sanctification Grenade",
+        "dauntless_ability_syringe":      "Chirurgeon's Tools"
     },
 
     "blitz": {
@@ -116,7 +136,8 @@
         "cryptic_ammo_aura":    "Ammunition Deposit",
         "psyker_aura_crit_chance_aura": "Prescience",
         "broker_coherency_anarchist":   "Anarchist",
-        "broker_coherency_melee_damage":    "Ruffian"
+        "broker_coherency_melee_damage":    "Ruffian",
+        "dauntless_aura_base_02": "Stirring Rhetoric"
     },
 
     "combat_ability": {
@@ -160,6 +181,9 @@
         "ogryn_carapace_armor": "Feel No Pain",
         "psyker_new_mark_passive": "Disrupt Destiny",
         "zealot_quickness_passive": "Inexorable Judgement",
-        "broker_keystone_adrenaline_junkie": "Adrenaline Frenzy"
+        "broker_keystone_adrenaline_junkie": "Adrenaline Frenzy",
+        "dauntless_keystone_spell_slinger": "Sainted Reliquae",
+        "dauntless_keystone_radiance": "God Emperor's Beacon",
+        "dauntless_keystone_auto_chastise": "Auto-Chastise"
     }
 }

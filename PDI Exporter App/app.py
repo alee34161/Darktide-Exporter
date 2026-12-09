@@ -80,10 +80,27 @@ def _default_keys_for(cat):
         return {raw}
     return set(raw)
 
+# (display name, talent key) of the chosen "interchangeable_abilities", in
+# alphabetical order: the first fills Blitz, the second Combat Ability.
+def swappable_picks(talents_selected):
+    swappable = _LOOKUP.get("interchangeable_abilities", {})
+    return sorted((swappable[k] or k, k) for k in talents_selected if k in swappable and k != "_comment")
+
 # Pick blitz/aura/combat ability (non-default wins over default) and all keystones.
+# Classes whose two abilities can go in either keybind list them under
+# "interchangeable_abilities"; the chosen two fill Blitz and Combat Ability in
+# alphabetical order, so the same pair always shows the same way.
 def resolve_talents(talents_selected):
     result = {cat: [] for cat in _TALENT_CATEGORIES}
+    swappable = _LOOKUP.get("interchangeable_abilities", {})
+    chosen = swappable_picks(talents_selected)
+    if chosen:
+        result["blitz"].append((chosen[0][0], None))
+    if len(chosen) > 1:
+        result["combat_ability"].append((chosen[1][0], None))
     for talent_key in talents_selected:
+        if talent_key in swappable:
+            continue
         for cat in _TALENT_CATEGORIES:
             section = _LOOKUP.get(cat, {})
             if talent_key in section and talent_key != "_comment":
@@ -217,6 +234,13 @@ def read_export_json(path):
 
         talents_selected = equip.get("talents_selected", {})
         talent_fields = resolve_talents(talents_selected)
+        blitz_uses, ability_uses = get_int(stats, "blitz_uses"), get_int(stats, "combat_ability_uses")
+        per_ability = stats.get("ability_uses")
+        picks = swappable_picks(talents_selected)
+        if picks and isinstance(per_ability, dict):
+            counts = [get_int(per_ability, key) for _display, key in picks]
+            blitz_uses   = counts[0]
+            ability_uses = counts[1] if len(counts) > 1 else 0
 
         report[in_game_name] = {
             "date":                 session_date,
@@ -234,8 +258,8 @@ def read_export_json(path):
             "revives_done":         get_int(stats, "revives_done"),
             "needed_revives":       get_int(stats, "needed_revives"),
             "ammo_used":            get_int(stats, "ammo_used"),
-            "blitz_uses":           get_int(stats, "blitz_uses"),
-            "combat_ability_uses":  get_int(stats, "combat_ability_uses"),
+            "blitz_uses":           blitz_uses,
+            "combat_ability_uses":  ability_uses,
             "damage_taken":         get_int(stats, "damage_taken"),
             "class":          lookup("archetypes", raw_class),
             "melee_weapon":   lookup("weapons",    raw_melee),

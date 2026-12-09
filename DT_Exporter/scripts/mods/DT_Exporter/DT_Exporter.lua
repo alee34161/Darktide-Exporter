@@ -137,7 +137,11 @@ local _attacks         = {}
 local _abilities       = {}
 local _interacts       = {}
 local _active_ixn      = {}
+local _rescues         = {}
+local _team_assists    = {}
+local _help_states     = {}
 local _ability_charges = {}
+local _ability_pools   = {}
 local _psyker_actions  = {}
 local _start_time      = nil
 local _havoc           = nil
@@ -155,7 +159,11 @@ local function reset_data()
     _abilities       = {}
     _interacts       = {}
     _active_ixn      = {}
+    _rescues         = {}
+    _team_assists    = {}
+    _help_states     = {}
     _ability_charges = {}
+    _ability_pools   = {}
     _psyker_actions  = {}
     _start_time      = nil
     _havoc           = nil
@@ -176,6 +184,8 @@ local function snapshot()
         attacks    = _attacks,
         abilities  = _abilities,
         interacts  = _interacts,
+        rescues    = _rescues,
+        team_assists = _team_assists,
         start_time = _start_time,
         recovered  = _recovered,
         unmatched  = _unmatched,
@@ -351,6 +361,8 @@ safe_hook("UnitSpawnerManager", "_add_network_unit",
             }
             _ability_charges["combat_ability_"..uuid]  = nil
             _ability_charges["grenade_ability_"..uuid] = nil
+            _ability_pools[uuid]  = nil
+            _help_states[uuid]   = nil
             _psyker_actions[uuid] = nil
 
             if not _start_time then
@@ -606,6 +618,7 @@ safe_hook("InteracteeSystem", "rpc_interaction_stopped",
                 interactor_name  = a and a.is_player and a.unit_name or nil,
                 interactee_name  = t and t.unit_name,
                 interactee_player = t and t.is_player or false,
+                t                 = gameplay_time(),
             }
         end)
         if not ok then
@@ -639,19 +652,193 @@ local function can_use_abilities(unit)
     return state ~= "dead" and state ~= "hogtied"
 end
 
+-- Abilities that spend a shared resource (Dauntless Faith) instead of charges.
+-- Each start of an ability action that spends the cost arms one use, counted when
+-- the pool drops by at least part of the ability's cost during that action or just
+-- around it. Faith spent by talents (double-tag pings, blocking unblockables,
+-- damage absorption, heals) happens outside these actions, so it isn't counted.
+local SLOT_ABILITY_TYPE     = { slot_combat_ability = "combat_ability", slot_grenade_ability = "grenade_ability" }
+local RESOURCE_USE_GRACE    = 1.0
+local RESOURCE_USE_FRACTION = 0.3
+
+-- Base cost of a resource-based ability, or nil for charge-based or free ones.
+local function resource_use_cost(self, ability_type)
+    if not self:ability_enabled(ability_type) then return nil end
+    local ab = self:equipped_abilities()[ability_type]
+    if type(ab) ~= "table" or ab.usage_cost_type ~= "resource" then return nil end
+    local cost = ab.resource_cost_per_use
+    if not cost and ab.resource_cost_percent_per_use then
+        cost = ab.resource_cost_percent_per_use * self:max_ability_resource(ab.resource_pool_override or ability_type)
+    end
+    return (cost and cost > 0) and cost or nil
+end
+
+local function is_resource_ability(self, ability_type)
+    local ab = self.equipped_abilities and self:equipped_abilities()[ability_type]
+    return type(ab) == "table" and ab.usage_cost_type == "resource"
+end
+
+-- Whether a weapon action is flagged by the game as spending the ability's cost.
+local _weapon_templates = nil
+local function action_spends_cost(template_name, action_name)
+    if _weapon_templates == nil then
+        local ok, w = pcall(require, "scripts/settings/equipment/weapon_templates/weapon_templates")
+        _weapon_templates = ok and type(w) == "table" and w or false
+    end
+    if not (_weapon_templates and template_name and action_name) then return false end
+    local ok, spends = pcall(function()
+        local tmpl = _weapon_templates[template_name]
+        local act  = tmpl and tmpl.actions and tmpl.actions[action_name]
+        return act and act.consume_ability_usage_cost == true
+    end)
+    return ok and spends or false
+end
+
+local function record_resource_use(self, uuid, ability_type)
+    local sp = _spawns[uuid]
+    _abilities[#_abilities+1] = {
+        player_name  = sp and sp.is_player and sp.unit_name or nil,
+        t            = gameplay_time(),
+        ability_type = ability_type,
+        ability_name = self:equipped_ability_name(ability_type),
+    }
+end
+
+local function track_resource_uses(self, unit, uuid, usable, t)
+    local st = _ability_pools[uuid]
+    if not st then
+        st = { prev = {} }
+        _ability_pools[uuid] = st
+    end
+
+    local ude  = ScriptUnit.has_extension(unit, "unit_data_system")
+    local inv  = ude and ude:read_component("inventory")
+    local wac  = ude and ude:read_component("weapon_action")
+    local held = inv and SLOT_ABILITY_TYPE[inv.wielded_slot]
+    if usable and held and resource_use_cost(self, held) and wac
+       and action_spends_cost(wac.template_name, wac.current_action_name) then
+        local id = tostring(wac.current_action_name)..":"..tostring(wac.start_t)
+        if st.cast_id ~= id then
+            st.cast_id, st.armed = id, held
+            local drop = st.early_drop
+            if drop and t - drop.t <= RESOURCE_USE_GRACE and drop.pool == self:get_target_ability_resource_pool(held)
+               and drop.amount >= resource_use_cost(self, held) * RESOURCE_USE_FRACTION then
+                record_resource_use(self, uuid, held)
+                st.armed, st.early_drop = nil, nil
+            end
+        end
+        st.armed_t = t
+    elseif st.armed and t - st.armed_t > RESOURCE_USE_GRACE then
+        st.armed = nil
+    end
+
+    local seen = {}
+    for _, ability_type in ipairs(_ability_types) do
+        local pool = usable and resource_use_cost(self, ability_type)
+                     and self:get_target_ability_resource_pool(ability_type)
+        if pool and not seen[pool] then
+            seen[pool] = true
+            local cur  = self:remaining_ability_resource(pool)
+            local prev = st.prev[pool]
+            if prev and prev > cur then
+                local used = st.armed
+                if used and self:get_target_ability_resource_pool(used) == pool
+                   and prev - cur >= resource_use_cost(self, used) * RESOURCE_USE_FRACTION then
+                    record_resource_use(self, uuid, used)
+                    st.armed = nil
+                elseif not used then
+                    st.early_drop = { pool = pool, amount = prev - cur, t = t }
+                end
+            end
+            st.prev[pool] = cur
+        end
+    end
+    for pool in pairs(st.prev) do
+        if not seen[pool] then st.prev[pool] = nil end
+    end
+end
+
+-- Players getting back up from a state that needs an ally's help (downed, netted,
+-- ledge, hogtied). Each recovery is matched at export against help interactions
+-- and the events around it, so instant revives get credited too.
+local HELP_STATES      = { knocked_down = true, netted = true, ledge_hanging = true, hogtied = true }
+local RECOVERED_STATES = { walking = true, ledge_hanging_pull_up = true }
+
+local function track_rescue(unit, uuid)
+    local ude = ScriptUnit.has_extension(unit, "unit_data_system")
+    local cs  = ude and ude:read_component("character_state")
+    if not cs then return end
+    local asi   = ude:read_component("assisted_state_input")
+    local state = cs.state_name
+    local now   = gameplay_time()
+    local st    = _help_states[uuid]
+    if not st then
+        st = {}
+        _help_states[uuid] = st
+    end
+    if HELP_STATES[state] then
+        if asi and asi.in_progress then
+            st.assist_t = st.assist_t or now
+        else
+            st.assist_t = nil
+        end
+    else
+        if HELP_STATES[st.state] and RECOVERED_STATES[state] then
+            local sp = _spawns[uuid]
+            if sp and sp.is_player then
+                _rescues[#_rescues+1] = {
+                    victim   = sp.unit_name,
+                    assist_t = st.assist_t or now,
+                    end_t    = now,
+                }
+            end
+        end
+        st.assist_t = nil
+    end
+    st.state = state
+end
+
+-- Team-wide assist notices; the Dauntless syringe sends one naming who used it on whom.
+safe_hook("PlayerManager", "rpc_player_assisted_team",
+    function(self, channel_id, assisting_peer_id, assisting_local_player_id, assisted_peer_id, assisted_local_player_id, assist_type_lookup)
+        local ok, err = pcall(function()
+            local function player_name(peer_id, local_player_id)
+                local player = Managers.player:player(peer_id, local_player_id)
+                local u  = player and player.player_unit
+                local sp = u and _spawns[unit_uuid(u)]
+                return sp and sp.is_player and sp.unit_name or nil
+            end
+            _team_assists[#_team_assists+1] = {
+                rescuer = player_name(assisting_peer_id, assisting_local_player_id),
+                victim  = player_name(assisted_peer_id, assisted_local_player_id),
+                kind    = NetworkLookup.assist_type_lookup[assist_type_lookup],
+                t       = gameplay_time(),
+            }
+        end)
+        if not ok then
+            mod:echo("DT Exporter: rpc_player_assisted_team error: "..tostring(err))
+        end
+    end
+)
+
 local function track_ability_update(self, unit, dt, t)
     local ok, err = pcall(function()
         local uuid   = unit_uuid(unit)
         local usable = can_use_abilities(unit)
+        track_rescue(unit, uuid)
+        track_resource_uses(self, unit, uuid, usable, t)
         for _, ability_type in ipairs(_ability_types) do
             local key = ability_type.."_"..uuid
-            if usable and self.ability_enabled and self:ability_enabled(ability_type) then
+            if is_resource_ability(self, ability_type) then
+                _ability_charges[key] = nil
+            elseif usable and self.ability_enabled and self:ability_enabled(ability_type) then
                 local prev = _ability_charges[key] or 0
                 local cur  = current_charges(self, ability_type)
                 if cur < prev then
                     local sp = _spawns[uuid]
                     _abilities[#_abilities+1] = {
                         player_name  = sp and sp.is_player and sp.unit_name or nil,
+                        t            = gameplay_time(),
                         ability_type = ability_type,
                     }
                 end
@@ -687,6 +874,7 @@ safe_hook("PlayerUnitMoodExtension", "update",
                     local sp = _spawns[uuid]
                     _abilities[#_abilities+1] = {
                         player_name  = sp and sp.is_player and sp.unit_name or nil,
+                        t            = gameplay_time(),
                         ability_type = "grenade_ability",
                     }
                 end
@@ -698,6 +886,32 @@ safe_hook("PlayerUnitMoodExtension", "update",
         end
     end
 )
+
+-- Per-ability use counts keyed by the talent that grants each ability, matching
+-- the talent keys app.py reads; abilities without a matching talent keep their name.
+local _talent_defs = nil
+local function talent_keyed_uses(prof, uses)
+    if _talent_defs == nil then
+        local ok, d = pcall(require, "scripts/settings/ability/archetype_talents/archetype_talents")
+        _talent_defs = ok and type(d) == "table" and d or false
+    end
+    local by_ability = {}
+    pcall(function()
+        local arch = type(prof.archetype) == "table" and prof.archetype.name
+        local defs = _talent_defs and arch and _talent_defs[arch]
+        for key in pairs(prof.talents or {}) do
+            local pa = defs and defs[key] and defs[key].player_ability
+            local ab = pa and pa.ability
+            if type(ab) == "table" and ab.name then by_ability[ab.name] = key end
+        end
+    end)
+    local out = {}
+    for name, n in pairs(uses) do
+        local key = by_ability[name] or name
+        out[key] = (out[key] or 0) + n
+    end
+    return out
+end
 
 -- ── Main export ────────────────────────────────────────────────────────────
 -- Per-boss factors that scale credited damage down to what the server actually
@@ -793,6 +1007,10 @@ local function export_stats(src)
             if     v.ability_type == "grenade_ability" then p.blitz_uses          = p.blitz_uses          + 1
             elseif v.ability_type == "combat_ability"  then p.combat_ability_uses = p.combat_ability_uses + 1
             end
+            if v.ability_name then
+                p.ability_uses = p.ability_uses or {}
+                p.ability_uses[v.ability_name] = (p.ability_uses[v.ability_name] or 0) + 1
+            end
         end
     end
 
@@ -844,17 +1062,71 @@ local function export_stats(src)
         }
     end
 
-    local MEDICAE_TALENT = "cryptic_servo_skull_inject_ally"
-    local FLAME_TALENT   = "cryptic_flamethrower"
-    -- Medicae skull revives happen server-side, so a medicae Skitarii's blitz
-    -- uses count as revives; with the flame skull too, they stay unattributed.
-    local function skull_revives(pname, p)
-        local eq = equipment[pname]
-        local t  = eq and eq.talents_selected
-        if t and t[MEDICAE_TALENT] and not t[FLAME_TALENT] then
-            return p.blitz_uses
+    -- Revives and rescues with no interaction: credited to the Dauntless whose
+    -- syringe notice names the player, a Veteran whose revive shout was just used,
+    -- a Dauntless whose assist talent fires off an assist they just finished, or
+    -- else the only Skitarii with the medicae skull. The rescued player's needed
+    -- revives count either way.
+    local SHOUT_REVIVE_TALENT = "veteran_combat_ability_revive_nearby_allies"
+    local ASSIST_TALENTS      = { "dauntless_passive_improved_revives",
+                                  "dauntless_passive_assist_nearby_players_on_assist_player" }
+    local MEDICAE_TALENT      = "cryptic_servo_skull_inject_ally"
+    local function has_talent(name, talent)
+        local eq = name and equipment[name]
+        return eq and type(eq.talents_selected) == "table" and eq.talents_selected[talent] ~= nil
+    end
+    local function near(t, ref, before, after)
+        return t and ref and t >= ref - before and t <= ref + after
+    end
+    for _, r in ipairs(src.rescues or {}) do
+        local by_interaction = false
+        for _, v in ipairs(src.interacts) do
+            if v.interactee_name == r.victim and HELP_TYPES[v.interaction_type or ""]
+               and near(v.t, r.end_t, r.end_t - r.assist_t + 1, 1) then
+                by_interaction = true
+                break
+            end
         end
-        return 0
+        if not by_interaction then
+            local rescuer = nil
+            for _, a in ipairs(src.team_assists or {}) do
+                if a.victim == r.victim and a.kind == "syringe_dauntless" and a.rescuer
+                   and near(a.t, r.assist_t, 2, r.end_t - r.assist_t) then
+                    rescuer = a.rescuer
+                end
+            end
+            if not rescuer then
+                for _, v in ipairs(src.abilities) do
+                    if v.ability_type == "combat_ability" and v.player_name ~= r.victim
+                       and has_talent(v.player_name, SHOUT_REVIVE_TALENT) and near(v.t, r.assist_t, 1.5, 1.5) then
+                        rescuer = v.player_name
+                    end
+                end
+            end
+            if not rescuer then
+                for _, v in ipairs(src.interacts) do
+                    if HELP_TYPES[v.interaction_type or ""] and v.interactor_name and v.interactor_name ~= r.victim
+                       and near(v.t, r.assist_t, 1, 1) then
+                        for _, talent in ipairs(ASSIST_TALENTS) do
+                            if has_talent(v.interactor_name, talent) then rescuer = v.interactor_name end
+                        end
+                    end
+                end
+            end
+            if not rescuer then
+                local skull, count = nil, 0
+                for name in pairs(equipment) do
+                    if name ~= r.victim and has_talent(name, MEDICAE_TALENT) then
+                        skull, count = name, count + 1
+                    end
+                end
+                if count == 1 then rescuer = skull end
+            end
+            local p = ensure(rescuer)
+            if p then p.revives = p.revives + 1 end
+            local v = ensure(r.victim)
+            if v then v.needed_revives = v.needed_revives + 1 end
+        end
     end
 
     local export   = { session_date = date_str, session_time = time_str,
@@ -879,9 +1151,10 @@ local function export_stats(src)
             damage_taken         = math.floor(p.damage_taken),
             blitz_uses           = p.blitz_uses,
             combat_ability_uses  = p.combat_ability_uses,
-            revives_done         = p.revives + skull_revives(pname, p),
+            revives_done         = p.revives,
             needed_revives       = p.needed_revives,
             ammo_used            = (p.ammo_cache * 100) + (p.large_clip * 50) + (p.small_clip * 15),
+            ability_uses         = p.ability_uses and talent_keyed_uses(src.profiles[pname], p.ability_uses) or nil,
         }
     end
 
