@@ -22,11 +22,13 @@
         "toxic_gas_01": "Pox Gas",
         "mutator_stimmed_minions": "Blighted Stimms",
         "ventilation_purge_01": "Ventilation Purge",
+        "ventilation_purge_with_snipers_01": "Ventilation Purge (Sniper Gauntlet)",
         "ember_01_havoc": "Inferno",
         "darkness_01":  "Power Supply Interruption",
         "mutator_havoc_enraged": "Final Toll",
         "mutator_havoc_tougher_skin": "Pus-Hardened Skin",
-        "mutator_encroaching_garden": "Encroaching Garden"
+        "mutator_encroaching_garden": "Encroaching Garden",
+        "mutator_havoc_poxwalker_spewers": "Poxwalker Spewers"
     },
 
     "weapons": {

@@ -82,6 +82,8 @@ local MELEE_SPEC = {
     renegade_flamer         = true,  -- Flamer
     renegade_flamer_mutator = true,  -- Flamer variant
     renegade_netgunner      = true,  -- Trapper
+    chaos_hound_mutator     = true,  -- Hunting Grounds Hound
+    chaos_poxwalker_spewer  = true,  -- Burster Spewer
 }
 local RANGED_SPEC = {
     renegade_grenadier = true,  -- Bomber
@@ -140,6 +142,7 @@ local _active_ixn      = {}
 local _rescues         = {}
 local _team_assists    = {}
 local _help_states     = {}
+local _revive_log      = {}
 local _ability_charges = {}
 local _ability_pools   = {}
 local _psyker_actions  = {}
@@ -162,6 +165,7 @@ local function reset_data()
     _rescues         = {}
     _team_assists    = {}
     _help_states     = {}
+    _revive_log      = {}
     _ability_charges = {}
     _ability_pools   = {}
     _psyker_actions  = {}
@@ -186,6 +190,7 @@ local function snapshot()
         interacts  = _interacts,
         rescues    = _rescues,
         team_assists = _team_assists,
+        revive_log = _revive_log,
         start_time = _start_time,
         recovered  = _recovered,
         unmatched  = _unmatched,
@@ -260,6 +265,15 @@ end
 local function gameplay_time()
     local ok, t = pcall(function() return Managers.time:time("gameplay") end)
     return ok and t or os.clock()
+end
+
+-- Revive debug lines, added to the export as "revive_debug" so each step of
+-- revive detection and crediting can be checked against what happened in game.
+local REVIVE_LOG_MAX = 1500
+local function rlog(fmt, ...)
+    if #_revive_log >= REVIVE_LOG_MAX then return end
+    local ok, line = pcall(string.format, fmt, ...)
+    _revive_log[#_revive_log+1] = string.format("%9.2f  %s", gameplay_time(), ok and line or tostring(fmt))
 end
 
 -- ── Hooks ──────────────────────────────────────────────────────────────────
@@ -609,10 +623,14 @@ safe_hook("InteracteeSystem", "rpc_interaction_stopped",
 
             local result_name = NetworkLookup.interaction_result
                 and NetworkLookup.interaction_result[result]
-            if result_name ~= "success" then return end
-
             local a = _spawns[unit_uuid(interactor)]
             local t = _spawns[unit_uuid(interactee)]
+            if t and t.is_player then
+                rlog("interaction %s on %s by %s: %s", tostring(ext and ext:interaction_type()),
+                     tostring(t.unit_name), tostring(a and a.unit_name), tostring(result_name))
+            end
+            if result_name ~= "success" then return end
+
             _interacts[#_interacts+1] = {
                 interaction_type = ext and ext:interaction_type() or nil,
                 interactor_name  = a and a.is_player and a.unit_name or nil,
@@ -759,10 +777,20 @@ local function track_resource_uses(self, unit, uuid, usable, t)
 end
 
 -- Players getting back up from a state that needs an ally's help (downed, netted,
--- ledge, hogtied). Each recovery is matched at export against help interactions
--- and the events around it, so instant revives get credited too.
-local HELP_STATES      = { knocked_down = true, netted = true, ledge_hanging = true, hogtied = true }
-local RECOVERED_STATES = { walking = true, ledge_hanging_pull_up = true }
+-- ledge, hogtied). Any move out of one of those states into a state that isn't
+-- disabled counts, since other players' states arrive in samples and the brief
+-- "walking" after a revive can be skipped; a ledge counts only on the pull-up,
+-- because a ledge-hanging player can also be teleported out. Each recovery is
+-- matched at export against help interactions and the events around it.
+local HELP_STATES     = { knocked_down = true, netted = true, ledge_hanging = true, hogtied = true }
+local DISABLED_STATES = { catapulted = true, consumed = true, dead = true, grabbed = true, hogtied = true,
+                          knocked_down = true, ledge_hanging = true, mutant_charged = true, netted = true,
+                          pounced = true, vortex_grabbed = true, warp_grabbed = true }
+
+local function is_recovery(from, to)
+    if from == "ledge_hanging" then return to == "ledge_hanging_pull_up" end
+    return HELP_STATES[from] and not DISABLED_STATES[to] or false
+end
 
 local function track_rescue(unit, uuid)
     local ude = ScriptUnit.has_extension(unit, "unit_data_system")
@@ -776,44 +804,76 @@ local function track_rescue(unit, uuid)
         st = {}
         _help_states[uuid] = st
     end
+    local sp = _spawns[uuid]
+    local who = tostring(sp and sp.unit_name)
+    if state ~= st.state and (HELP_STATES[state] or HELP_STATES[st.state]) then
+        rlog("state %s: %s -> %s%s", who, tostring(st.state), tostring(state),
+             HELP_STATES[st.state] and not HELP_STATES[state]
+             and (is_recovery(st.state, state) and " (get-up)" or " (not a get-up)") or "")
+    end
     if HELP_STATES[state] then
         if asi and asi.in_progress then
+            if not st.assist_t then rlog("assist started on %s", who) end
             st.assist_t = st.assist_t or now
         else
+            if st.assist_t then rlog("assist stopped on %s", who) end
             st.assist_t = nil
         end
     else
-        if HELP_STATES[st.state] and RECOVERED_STATES[state] then
-            local sp = _spawns[uuid]
+        if is_recovery(st.state, state) then
             if sp and sp.is_player then
                 _rescues[#_rescues+1] = {
                     victim   = sp.unit_name,
                     assist_t = st.assist_t or now,
                     end_t    = now,
+                    syringe  = st.syringe_by,
                 }
             end
         end
-        st.assist_t = nil
+        st.assist_t, st.syringe_by = nil, nil
     end
     st.state = state
 end
 
--- Team-wide assist notices; the Dauntless syringe sends one naming who used it on whom.
+-- Team-wide assist notices. The Dauntless syringe sends one each time it hits an
+-- ally; if that ally needs help at that moment, the syringe is what gets them up.
 safe_hook("PlayerManager", "rpc_player_assisted_team",
     function(self, channel_id, assisting_peer_id, assisting_local_player_id, assisted_peer_id, assisted_local_player_id, assist_type_lookup)
         local ok, err = pcall(function()
-            local function player_name(peer_id, local_player_id)
+            local function player_unit(peer_id, local_player_id)
                 local player = Managers.player:player(peer_id, local_player_id)
-                local u  = player and player.player_unit
+                return player and player.player_unit
+            end
+            local function player_name(u)
                 local sp = u and _spawns[unit_uuid(u)]
                 return sp and sp.is_player and sp.unit_name or nil
             end
+            local kind        = NetworkLookup.assist_type_lookup[assist_type_lookup]
+            local victim_unit = player_unit(assisted_peer_id, assisted_local_player_id)
+            local rescuer     = player_name(player_unit(assisting_peer_id, assisting_local_player_id))
+            local vude        = victim_unit and ScriptUnit.has_extension(victim_unit, "unit_data_system")
+            local vcs         = vude and vude:read_component("character_state")
+            rlog("notice %s: %s -> %s (target state %s)", tostring(kind), tostring(rescuer),
+                 tostring(player_name(victim_unit)), tostring(vcs and vcs.state_name))
             _team_assists[#_team_assists+1] = {
-                rescuer = player_name(assisting_peer_id, assisting_local_player_id),
-                victim  = player_name(assisted_peer_id, assisted_local_player_id),
-                kind    = NetworkLookup.assist_type_lookup[assist_type_lookup],
+                rescuer = rescuer,
+                victim  = player_name(victim_unit),
+                kind    = kind,
                 t       = gameplay_time(),
             }
+            if kind == "syringe_dauntless" and rescuer and victim_unit then
+                local ude = ScriptUnit.has_extension(victim_unit, "unit_data_system")
+                local cs  = ude and ude:read_component("character_state")
+                if cs and HELP_STATES[cs.state_name] then
+                    local uuid = unit_uuid(victim_unit)
+                    local st   = _help_states[uuid]
+                    if not st then
+                        st = { state = cs.state_name }
+                        _help_states[uuid] = st
+                    end
+                    st.syringe_by = rescuer
+                end
+            end
         end)
         if not ok then
             mod:echo("DT Exporter: rpc_player_assisted_team error: "..tostring(err))
@@ -1078,6 +1138,11 @@ local function export_stats(src)
     local function near(t, ref, before, after)
         return t and ref and t >= ref - before and t <= ref + after
     end
+    local revive_debug = {}
+    for i, line in ipairs(src.revive_log or {}) do revive_debug[i] = line end
+    local function debug_line(r, text)
+        revive_debug[#revive_debug+1] = string.format("%9.2f  export: %s got up -> %s", r.end_t, tostring(r.victim), text)
+    end
     for _, r in ipairs(src.rescues or {}) do
         local by_interaction = false
         for _, v in ipairs(src.interacts) do
@@ -1087,19 +1152,21 @@ local function export_stats(src)
                 break
             end
         end
-        if not by_interaction then
-            local rescuer = nil
-            for _, a in ipairs(src.team_assists or {}) do
+        if by_interaction then
+            debug_line(r, "normal revive/rescue interaction, counted there")
+        else
+            local rescuer, via = r.syringe, r.syringe and "syringe (notice while down)" or nil
+            for _, a in ipairs(rescuer and {} or src.team_assists or {}) do
                 if a.victim == r.victim and a.kind == "syringe_dauntless" and a.rescuer
                    and near(a.t, r.assist_t, 2, r.end_t - r.assist_t) then
-                    rescuer = a.rescuer
+                    rescuer, via = a.rescuer, "syringe (notice by time)"
                 end
             end
             if not rescuer then
                 for _, v in ipairs(src.abilities) do
                     if v.ability_type == "combat_ability" and v.player_name ~= r.victim
                        and has_talent(v.player_name, SHOUT_REVIVE_TALENT) and near(v.t, r.assist_t, 1.5, 1.5) then
-                        rescuer = v.player_name
+                        rescuer, via = v.player_name, "revive shout"
                     end
                 end
             end
@@ -1108,7 +1175,9 @@ local function export_stats(src)
                     if HELP_TYPES[v.interaction_type or ""] and v.interactor_name and v.interactor_name ~= r.victim
                        and near(v.t, r.assist_t, 1, 1) then
                         for _, talent in ipairs(ASSIST_TALENTS) do
-                            if has_talent(v.interactor_name, talent) then rescuer = v.interactor_name end
+                            if has_talent(v.interactor_name, talent) then
+                                rescuer, via = v.interactor_name, "Dauntless assist talent"
+                            end
                         end
                     end
                 end
@@ -1120,14 +1189,23 @@ local function export_stats(src)
                         skull, count = name, count + 1
                     end
                 end
-                if count == 1 then rescuer = skull end
+                if count == 1 then rescuer, via = skull, "medicae skull" end
             end
+            debug_line(r, rescuer and ("instant revive credited to "..rescuer.." via "..via)
+                                   or "instant revive, no one credited")
             local p = ensure(rescuer)
             if p then p.revives = p.revives + 1 end
             local v = ensure(r.victim)
             if v then v.needed_revives = v.needed_revives + 1 end
         end
     end
+    local order = {}
+    for i, line in ipairs(revive_debug) do order[line] = order[line] or i end
+    table.sort(revive_debug, function(x, y)
+        local tx, ty = tonumber(x:sub(1, 9)) or 0, tonumber(y:sub(1, 9)) or 0
+        if tx ~= ty then return tx < ty end
+        return order[x] < order[y]
+    end)
 
     local export   = { session_date = date_str, session_time = time_str,
                        outcome = src.outcome or "unfinished",
@@ -1156,6 +1234,11 @@ local function export_stats(src)
             ammo_used            = (p.ammo_cache * 100) + (p.large_clip * 50) + (p.small_clip * 15),
             ability_uses         = p.ability_uses and talent_keyed_uses(src.profiles[pname], p.ability_uses) or nil,
         }
+    end
+
+    export.revive_debug = {}
+    for i, line in ipairs(revive_debug) do
+        export.revive_debug[string.format("%04d", i)] = line
     end
 
     local unknown_count = 0
