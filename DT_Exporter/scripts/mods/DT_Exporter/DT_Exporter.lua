@@ -73,7 +73,8 @@ local RANGED_ELITE = {
 }
 local MELEE_SPEC = {
     chaos_armored_hound     = true,  -- Armored Hound
-    chaos_hound             = true,  -- Hound
+    chaos_hound             = true,  -- Hound,
+    chaos_hound_mutator     = true,  -- Hunting Grounds Hound
     chaos_poxwalker_bomber  = true,  -- Burster
     cultist_flamer          = true,  -- Flamer
     cultist_grenadier       = true,  -- Bomber
@@ -82,7 +83,6 @@ local MELEE_SPEC = {
     renegade_flamer         = true,  -- Flamer
     renegade_flamer_mutator = true,  -- Flamer variant
     renegade_netgunner      = true,  -- Trapper
-    chaos_hound_mutator     = true,  -- Hunting Grounds Hound
     chaos_poxwalker_spewer  = true,  -- Burster Spewer
 }
 local RANGED_SPEC = {
