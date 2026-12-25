@@ -147,6 +147,7 @@ local _ability_charges = {}
 local _ability_pools   = {}
 local _psyker_actions  = {}
 local _start_time      = nil
+local _end_time        = nil
 local _havoc           = nil
 local _outcome         = nil
 local _deaths          = {}
@@ -170,6 +171,7 @@ local function reset_data()
     _ability_pools   = {}
     _psyker_actions  = {}
     _start_time      = nil
+    _end_time        = nil
     _havoc           = nil
     _outcome         = nil
     _deaths          = {}
@@ -182,8 +184,11 @@ end
 -- Last mission's data, kept for /dt_export in the hub.
 local _last_mission = nil
 
+-- The mission ends when the game reports win/loss; an unfinished mission ends
+-- when it is left or exported.
 local function snapshot()
     return {
+        end_time   = _end_time or os.time(),
         profiles   = _profiles,
         attacks    = _attacks,
         abilities  = _abilities,
@@ -1099,6 +1104,12 @@ local function export_stats(src)
     local date_str = string.format("%02d/%02d/%04d", start.month, start.day, start.year)
     local time_str = string.format("%02d:%02d:%02d", start.hour, start.min, start.sec)
 
+    -- Minutes from mission start to mission end, to one decimal.
+    local duration_minutes = nil
+    if src.start_time and src.end_time then
+        duration_minutes = math.floor(math.max(0, src.end_time - src.start_time) / 6 + 0.5) / 10
+    end
+
     local function weapon_template(item)
         local mi = item and rawget(item, "__master_item")
         return (type(mi) == "table" and mi.weapon_template) and tostring(mi.weapon_template) or "unknown"
@@ -1208,6 +1219,7 @@ local function export_stats(src)
     end)
 
     local export   = { session_date = date_str, session_time = time_str,
+                       duration_minutes = duration_minutes,
                        outcome = src.outcome or "unfinished",
                        recovered_kills = src.recovered or 0,
                        unmatched_kills = src.unmatched or 0,
@@ -1297,7 +1309,8 @@ mod.update = function()
         return Managers.state.game_mode:end_conditions_met_outcome()
     end)
     if ok and result then
-        _outcome = OUTCOME_LABELS[result] or tostring(result)
+        _outcome  = OUTCOME_LABELS[result] or tostring(result)
+        _end_time = os.time()
     end
 end
 
@@ -1306,6 +1319,11 @@ end
 -- longer fires on clients). The hub has no combat, so it never exports.
 
 mod.on_game_state_changed = function(status, state_name)
+    -- Leaving a mission ends it, so an unfinished mission's duration doesn't
+    -- include the loading screen before the export.
+    if status == "exit" and state_name == "StateGameplay" and #_attacks > 0 then
+        _end_time = _end_time or os.time()
+    end
     if status == "enter" and state_name == "StateGameplay" then
         if #_attacks > 0 then
             _last_mission = snapshot()
