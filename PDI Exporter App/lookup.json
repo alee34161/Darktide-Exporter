@@ -28,7 +28,8 @@
         "mutator_havoc_enraged": "Final Toll",
         "mutator_havoc_tougher_skin": "Pus-Hardened Skin",
         "mutator_encroaching_garden": "Encroaching Garden",
-        "mutator_havoc_poxwalker_spewers": "Poxwalker Spewers"
+        "mutator_havoc_poxwalker_spewers": "Poxwalker Spewers",
+        "bolstering_minions_01": "Rampaging Enemies"
     },
 
     "weapons": {
@@ -84,7 +85,8 @@
         "chainsword_2h_p2*": "Penitent Eviscerator",
         "flamer_pistol_p1*": "Hand Flamer",
         "maul_2h_p1*": "Mace of the Righteous",
-        "combatsword_p4*": "Novitiate Blade"
+        "combatsword_p4*": "Novitiate Blade",
+        "powermaul_2h_p1*": "Crusher"
     },
 
     "defaults": {
@@ -139,7 +141,8 @@
         "psyker_aura_crit_chance_aura": "Prescience",
         "broker_coherency_anarchist":   "Anarchist",
         "broker_coherency_melee_damage":    "Ruffian",
-        "dauntless_aura_base_02": "Stirring Rhetoric"
+        "dauntless_aura_base_02": "Stirring Rhetoric",
+        "zealot_stamina_cost_multiplier_aura": "Zealous"
     },
 
     "combat_ability": {

@@ -145,6 +145,7 @@ DISPLAY_FIELDS = [
     ("date",                 "Date"),
     ("start_time",           "Start Time"),
     ("duration_minutes",     "Duration (min)"),
+    ("mission_name",         "Mission"),
     ("melee_elite_kills",    "Melee Elites"),
     ("ranged_elite_kills",   "Ranged Elites"),
     ("melee_special_kills",  "Melee Specials"),
@@ -231,6 +232,7 @@ def read_export_json(path):
     session_date = get_str(data, "session_date")
     session_time = get_str(data, "session_time")
     duration     = parse_duration(data.get("duration_minutes"))
+    mission_name = get_str(data, "mission_name") or None
     players_data = data.get("players", {})
 
     if not players_data:
@@ -262,6 +264,7 @@ def read_export_json(path):
             "date":                 session_date,
             "start_time":           session_time,
             "duration_minutes":     duration,
+            "mission_name":         mission_name,
             "melee_elite_kills":    get_int(stats, "melee_elite_kills"),
             "ranged_elite_kills":   get_int(stats, "ranged_elite_kills"),
             "melee_special_kills":  get_int(stats, "melee_special_kills"),
@@ -380,6 +383,7 @@ def build_run_payload(report, player_map, run_info, outcome):
         "date":    first["date"],
         "time":    first["start_time"],
         "duration_minutes": first["duration_minutes"],
+        "mission_name": first["mission_name"],
         "outcome": outcome if outcome in ("win", "loss", "unfinished") else None,
         "havoc":   {"rank": run_info["rank"], "mutators": run_info["mutators"]} if run_info else None,
         "players": players,
@@ -559,8 +563,9 @@ class App(tk.Tk):
         self._run_info = run_info
         outcome = read_outcome(path)
         self._outcome = outcome
-        duration = next(iter(report.values()))["duration_minutes"]
-        self._log_msg(f"Result: {outcome.upper()}  Duration: {format_duration(duration)}")
+        first = next(iter(report.values()))
+        self._log_msg(f"Result: {outcome.upper()}  Duration: {format_duration(first['duration_minutes'])}"
+                      f"  Mission: {first['mission_name'] or TODO}")
         self.title(f"Darktide Uploader - {os.path.basename(path)} - {outcome.upper()}")
         if run_info:
             self._log_msg(f"Havoc rank {run_info['rank']}: {', '.join(run_info['mutators']) or 'no mutators'}")
@@ -605,6 +610,8 @@ class App(tk.Tk):
                     v = report[p].get(key, "")
                     if key == "duration_minutes":
                         vals.append(format_duration(v))
+                    elif key == "mission_name":
+                        vals.append(v or TODO)
                     else:
                         vals.append(f"{v:,}" if isinstance(v, int) else str(v or ""))
                 else:

@@ -148,6 +148,7 @@ local _ability_pools   = {}
 local _psyker_actions  = {}
 local _start_time      = nil
 local _end_time        = nil
+local _mission_name    = nil
 local _havoc           = nil
 local _outcome         = nil
 local _deaths          = {}
@@ -172,6 +173,7 @@ local function reset_data()
     _psyker_actions  = {}
     _start_time      = nil
     _end_time        = nil
+    _mission_name    = nil
     _havoc           = nil
     _outcome         = nil
     _deaths          = {}
@@ -199,6 +201,7 @@ local function snapshot()
         start_time = _start_time,
         recovered  = _recovered,
         unmatched  = _unmatched,
+        mission_name = _mission_name,
         havoc      = _havoc,
         outcome    = _outcome,
     }
@@ -297,6 +300,21 @@ local function capture_havoc()
     return { rank = data.havoc_rank, circumstances = circumstances }
 end
 
+-- The mission's title as the game shows it (in the client's language), or its
+-- internal name (e.g. "lm_rails") if the game has no title for it.
+local function capture_mission_name()
+    local key
+    local ok, title = pcall(function()
+        local manager = Managers.state.mission
+        key = manager and manager:mission_name()
+        local mission = manager and manager:mission()
+        local loc_key = mission and mission.mission_name
+        return loc_key and Managers.localization:exists(loc_key) and Localize(loc_key)
+    end)
+    if ok and type(title) == "string" and title ~= "" then return title end
+    return key and tostring(key) or nil
+end
+
 -- Copies talents as { name = tier } (1.13.0 stores a table per talent).
 local function copy_talents(t)
     local out = {}
@@ -385,8 +403,9 @@ safe_hook("UnitSpawnerManager", "_add_network_unit",
             _psyker_actions[uuid] = nil
 
             if not _start_time then
-                _start_time = os.time()
-                _havoc      = capture_havoc()
+                _start_time   = os.time()
+                _mission_name = capture_mission_name()
+                _havoc        = capture_havoc()
             end
         end)
         if not ok then
@@ -1220,6 +1239,7 @@ local function export_stats(src)
 
     local export   = { session_date = date_str, session_time = time_str,
                        duration_minutes = duration_minutes,
+                       mission_name = src.mission_name,
                        outcome = src.outcome or "unfinished",
                        recovered_kills = src.recovered or 0,
                        unmatched_kills = src.unmatched or 0,

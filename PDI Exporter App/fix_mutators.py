@@ -99,6 +99,7 @@ def as_upload(run, mutators):
     return {
         "date": f"{month}/{day}/{year}", "time": time, "outcome": run.get("outcome"),
         "duration_minutes": run.get("duration_minutes"),
+        "mission_name": run.get("mission_name"),
         "havoc": {"rank": run["havoc"]["rank"], "mutators": mutators}, "players": players,
     }
 
